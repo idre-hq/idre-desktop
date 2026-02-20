@@ -1,0 +1,50 @@
+# --- Node / Frontend Dependencies & Builds ---
+node_modules/
+dist/
+build/
+out/
+.output/
+.vercel/
+.next/
+.nuxt/
+.svelte-kit/
+coverage/
+
+# --- Rust / Tauri Dependencies & Builds (The Heavy Stuff) ---
+# This is usually the largest folder in a Tauri project
+src-tauri/target/
+
+# --- Lock Files (High noise, low logic value) ---
+# If you are debugging version issues, comment these out.
+# For general logic analysis, keep them ignored to save tokens.
+package-lock.json
+yarn.lock
+pnpm-lock.yaml
+bun.lockb
+src-tauri/Cargo.lock
+
+# --- IDE & System Metadata ---
+.git/
+.github/
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+*.swp
+*.log
+
+# --- Auto-generated Tauri Schemas ---
+# These are often re-generated and don't contain manual logic
+src-tauri/gen/
+
+# --- Environment Files (Security) ---
+.env
+.env.local
+.env.*
+
+# --- Optional: Assets (Images/Icons) ---
+# If you only care about code logic, uncomment the lines below to skip images.
+public/
+assets/
+src-tauri/icons/
+src-tauri/gen/

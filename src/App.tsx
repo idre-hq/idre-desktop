@@ -1,239 +1,244 @@
-import { useState, useEffect, useRef, FormEvent } from "react";
-import { Plus, Send, MessageSquare, Loader2, Sparkles, User as UserIcon } from "lucide-react";
+import { useState, useEffect, useCallback } from "react";
+import { getApiKey, setApiKey, fetchAllModels } from "./api";
+import { useConversations } from "./hooks/useConversations";
+import { useMessages } from "./hooks/useMessages";
+import { useModelConfig } from "./hooks/useModelConfig";
+import { Sidebar } from "./components/layout/Sidebar";
+import { ChatArea } from "./components/layout/ChatArea";
+import { SettingsModal } from "./components/modals/SettingsModal";
+import { ModelManagerModal } from "./components/modals/ModelManagerModal";
 import "./App.css";
-import {
-    initDB,
-    getConversations,
-    createConversation,
-    getMessages,
-    addMessage,
-    LocalConversation,
-    LocalMessage
-} from "./db";
-
-const API_URL = "https://app.idre.live";
 
 function App() {
-    const [conversations, setConversations] = useState<LocalConversation[]>([]);
-    const [activeConvId, setActiveConvId] = useState<string | null>(null);
-    const [messages, setMessages] = useState<LocalMessage[]>([]);
-    const [input, setInput] = useState("");
-    const [isStreaming, setIsStreaming] = useState(false);
+    const [showSettings, setShowSettings] = useState(false);
+    const [showModelManager, setShowModelManager] = useState(false);
+    const [apiKeyInput, setApiKeyInput] = useState("");
+    const [isInitialized, setIsInitialized] = useState(false);
 
-    const [selectedModel, setSelectedModel] = useState("minimax/minimax-m2.1");
+    // Custom hooks
+    const {
+        selectedProvider,
+        selectedModel,
+        availableProviders,
+        showSelector,
+        setShowSelector,
+        thinkingEnabled,
+        maxTokens,
+        thinkingBudgetTokens,
+        isAnthropic,
+        currentModels,
+        currentModelInfo,
+        handleProviderChange,
+        handleModelChange,
+        handleThinkingToggle,
+        handleMaxTokensChange,
+        handleBudgetChange,
+        refreshModels,
+    } = useModelConfig();
 
-    const messagesEndRef = useRef<HTMLDivElement>(null);
+    const {
+        conversations,
+        activeConvId,
+        setActiveConvId,
+        currentChat,
+        editingConvId,
+        editTitle,
+        setEditTitle,
+        createChat,
+        deleteChat,
+        startEditing,
+        cancelEditing,
+        saveTitle,
+        updateChatConfig,
+        refreshConversations,
+    } = useConversations(
+        selectedProvider,
+        selectedModel,
+        thinkingEnabled,
+        maxTokens,
+        thinkingBudgetTokens
+    );
 
+    // Update model config hook when active conversation changes
     useEffect(() => {
-        const setup = async () => {
-            try {
-                await initDB();
-                const data = await getConversations();
-                setConversations(data);
-            } catch (err) {
-                console.error("Database initialization failed", err);
-            }
-        };
-        setup();
-    }, []);
-
-    useEffect(() => {
-        if (activeConvId) {
-            getMessages(activeConvId).then(setMessages);
+        if (currentChat && isInitialized) {
+            // Sync model config with current chat settings
+            // This is a one-way sync when switching conversations
+            // You'll need to add setters to useModelConfig if you want this to work both ways
         }
-    }, [activeConvId]);
+    }, [currentChat, isInitialized]);
 
+    // Initialize API key and providers
     useEffect(() => {
-        messagesEndRef.current?.scrollIntoView({ behavior: "smooth" });
-    }, [messages]);
+        const init = async () => {
+            const savedKey = getApiKey();
+            if (savedKey) {
+                setApiKeyInput(savedKey);
+            }
 
-    const handleCreateChat = async () => {
-        const title = `Chat ${conversations.length + 1}`;
-        const newChat = await createConversation(title, selectedModel);
-        setConversations([newChat, ...conversations]);
-        setActiveConvId(newChat.id);
-        setMessages([]);
-    };
-
-    const handleSubmit = async (e: FormEvent) => {
-        e.preventDefault();
-        if (!input.trim() || !activeConvId || isStreaming) return;
-
-        const userContent = input;
-        setInput("");
-        setIsStreaming(true);
-
-        const history = await getMessages(activeConvId);
-        await addMessage(activeConvId, "user", userContent);
-
-        setMessages(prev => [...prev, {
-            id: crypto.randomUUID(),
-            conversation_id: activeConvId,
-            role: "user",
-            content: userContent,
-            created_at: new Date().toISOString()
-        }]);
-
-        let accumulatedAiContent = "";
-        const tempAiId = "temp-ai-id";
-
-        setMessages(prev => [...prev, {
-            id: tempAiId,
-            conversation_id: activeConvId,
-            role: "assistant",
-            content: "",
-            created_at: new Date().toISOString()
-        }]);
-
-        try {
-            const response = await fetch(`${API_URL}/chat/stream`, {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({
-                    model_id: selectedModel,
-                    content: userContent,
-                    history: history
-                }),
-            });
-
-            if (!response.body) throw new Error("No response body");
-
-            const reader = response.body.getReader();
-            const decoder = new TextDecoder();
-
-            while (true) {
-                const { done, value } = await reader.read();
-                if (done) break;
-
-                const chunk = decoder.decode(value, { stream: true });
-                const lines = chunk.split("\n\n");
-
-                for (const line of lines) {
-                    if (line.startsWith("data: ")) {
-                        try {
-                            const data = JSON.parse(line.replace("data: ", ""));
-                            if (data.text) {
-                                accumulatedAiContent += data.text;
-                                setMessages(prev => prev.map(m =>
-                                    m.id === tempAiId ? { ...m, content: accumulatedAiContent } : m
-                                ));
-                            }
-                        } catch (e) {}
-                    }
+            try {
+                await fetchAllModels(); // Test connection
+                setIsInitialized(true);
+            } catch (err: any) {
+                if (err.message?.includes("API key")) {
+                    setShowSettings(true);
                 }
             }
+        };
+        init();
+    }, []);
 
-            await addMessage(activeConvId, "assistant", accumulatedAiContent);
-            const finalMessages = await getMessages(activeConvId);
-            setMessages(finalMessages);
+    // Handlers that bridge hooks
+    const handleProviderChangeWithUpdate = useCallback(
+        (provider: string) => {
+            handleProviderChange(provider, activeConvId ? updateChatConfig.bind(null, activeConvId) : undefined);
+        },
+        [handleProviderChange, activeConvId, updateChatConfig]
+    );
 
-        } catch (err) {
-            console.error("Connection Error:", err);
-            setMessages(prev => prev.map(m =>
-                m.id === tempAiId ? { ...m, content: "Error: Failed to reach the backend." } : m
-            ));
-        } finally {
-            setIsStreaming(false);
-        }
+    const handleModelChangeWithUpdate = useCallback(
+        (model: string) => {
+            handleModelChange(model, activeConvId ? updateChatConfig.bind(null, activeConvId) : undefined);
+        },
+        [handleModelChange, activeConvId, updateChatConfig]
+    );
+
+    const handleThinkingToggleWithUpdate = useCallback(
+        (enabled: boolean) => {
+            handleThinkingToggle(enabled, activeConvId ? updateChatConfig.bind(null, activeConvId) : undefined);
+        },
+        [handleThinkingToggle, activeConvId, updateChatConfig]
+    );
+
+    const handleMaxTokensChangeWithUpdate = useCallback(
+        (tokens: number) => {
+            handleMaxTokensChange(tokens, activeConvId ? updateChatConfig.bind(null, activeConvId) : undefined);
+        },
+        [handleMaxTokensChange, activeConvId, updateChatConfig]
+    );
+
+    const handleBudgetChangeWithUpdate = useCallback(
+        (budget: number | null) => {
+            handleBudgetChange(budget, activeConvId ? updateChatConfig.bind(null, activeConvId) : undefined);
+        },
+        [handleBudgetChange, activeConvId, updateChatConfig]
+    );
+
+    const handleTitleUpdate = useCallback(
+        (title: string) => {
+            if (activeConvId) {
+                updateChatConfig(activeConvId, { title });
+            }
+        },
+        [activeConvId, updateChatConfig]
+    );
+
+    const { messages, isStreaming, isLoading, sendMessage, deleteMessage: deleteMessageWithCost, stopGeneration, messagesEndRef } = useMessages(
+        activeConvId,
+        {
+            provider: selectedProvider,
+            model_id: selectedModel,
+            thinking_enabled: thinkingEnabled,
+            max_tokens: maxTokens,
+            thinking_budget_tokens: thinkingBudgetTokens,
+            isAnthropicProvider: isAnthropic,
+        },
+        handleTitleUpdate,
+        refreshConversations,
+        currentChat
+    );
+
+    const handleSaveSettings = () => {
+        setApiKey(apiKeyInput);
+        setShowSettings(false);
+        fetchAllModels()
+            .then(() => setIsInitialized(true))
+            .catch((err) => alert("Failed to connect: " + err.message));
     };
 
-    const currentChat = conversations.find(c => c.id === activeConvId);
-    const modelDisplayName = selectedModel.includes('/')
-        ? selectedModel.split('/')[1]
-        : selectedModel;
+    // Handler to refresh models when custom models are changed
+    const handleModelsChanged = useCallback(async () => {
+        await refreshModels();
+    }, [refreshModels]);
+
+    const providerDisplayName = selectedProvider.charAt(0).toUpperCase() + selectedProvider.slice(1);
+    const modelDisplayName =
+        currentModelInfo?.name || selectedModel.split("/").pop() || selectedModel;
 
     return (
         <div className="app-layout">
-            {/* Sidebar */}
-            <aside className="sidebar">
-                <button onClick={handleCreateChat} className="new-chat-btn">
-                    <Plus size={18} /> New Chat
-                </button>
-                <div className="conv-list">
-                    {conversations.map((conv) => (
-                        <div
-                            key={conv.id}
-                            onClick={() => setActiveConvId(conv.id)}
-                            className={`conv-item ${activeConvId === conv.id ? "active" : ""}`}
-                        >
-                            <div className="conv-item-inner">
-                                <MessageSquare size={16} />
-                                <span>{conv.title}</span>
-                            </div>
-                        </div>
-                    ))}
-                </div>
-            </aside>
+            <Sidebar
+                conversations={conversations}
+                activeConvId={activeConvId}
+                editingConvId={editingConvId}
+                editTitle={editTitle}
+                hasApiKey={!!getApiKey()}
+                onCreateChat={createChat}
+                onSelectConv={setActiveConvId}
+                onStartEdit={startEditing}
+                onDeleteConv={(_e, id) => deleteChat(id)}
+                onSaveEdit={(_id) => activeConvId && saveTitle(activeConvId, editTitle)}
+                onCancelEdit={cancelEditing}
+                onEditChange={setEditTitle}
+                onOpenSettings={() => setShowSettings(true)}
+                onOpenModelManager={() => setShowModelManager(true)}
+            />
 
-            {/* Chat Area */}
-            <main className="chat-area">
-                {activeConvId ? (
-                    <>
-                        <header className="chat-header">
-                            <div className="header-info">
-                                <h3>{currentChat?.title}</h3>
-                                <span className="model-badge">{modelDisplayName}</span>
-                            </div>
-                            <select
-                                className="model-select"
-                                value={selectedModel}
-                                onChange={(e) => setSelectedModel(e.target.value)}
-                            >
-                                <option value="minimax/minimax-m2.1">MiniMax M2.1</option>
-                                <option value="gpt-4o">GPT-4o</option>
-                                <option value="anthropic/claude-3.5-sonnet">Claude 3.5 Sonnet</option>
-                                <option value="meta-llama/llama-3.1-405b">Llama 3.1 405B</option>
-                            </select>
-                        </header>
+            <ChatArea
+                activeConvId={activeConvId}
+                currentChat={currentChat}
+                messages={messages}
+                isStreaming={isStreaming}
+                isLoading={isLoading}
+                editingConvId={editingConvId}
+                editTitle={editTitle}
+                selectedProvider={selectedProvider}
+                selectedModel={selectedModel}
+                availableProviders={availableProviders}
+                currentModels={currentModels}
+                thinkingEnabled={thinkingEnabled}
+                maxTokens={maxTokens}
+                thinkingBudgetTokens={thinkingBudgetTokens}
+                isAnthropicProvider={isAnthropic}
+                showModelSelector={showSelector}
+                providerDisplayName={providerDisplayName}
+                modelDisplayName={modelDisplayName}
+                onStartEdit={() => currentChat && startEditing(currentChat)}
+                onSaveEdit={() => activeConvId && saveTitle(activeConvId, editTitle)}
+                onCancelEdit={cancelEditing}
+                onEditChange={setEditTitle}
+                onToggleModelSelector={() => setShowSelector(!showSelector)}
+                onProviderChange={handleProviderChangeWithUpdate}
+                onModelChange={handleModelChangeWithUpdate}
+                onThinkingToggle={handleThinkingToggleWithUpdate}
+                onMaxTokensChange={handleMaxTokensChangeWithUpdate}
+                onBudgetChange={handleBudgetChangeWithUpdate}
+                onSendMessage={sendMessage}
+                onStopGeneration={stopGeneration}
+                onDeleteMessage={deleteMessageWithCost}
+                messagesEndRef={messagesEndRef}
+            />
 
-                        <div className="messages-container">
-                            {messages.map((msg, idx) => (
-                                <div key={msg.id || idx} className={`message ${msg.role}`}>
-                                    <div className="message-role">
-                                        {msg.role === "assistant" ? <Sparkles size={18} /> : <UserIcon size={18} />}
-                                    </div>
-                                    <div className="message-content">
-                                        {msg.content}
-                                        {isStreaming && msg.id === "temp-ai-id" && idx === messages.length - 1 && (
-                                            <span className="cursor-blink" />
-                                        )}
-                                    </div>
-                                </div>
-                            ))}
-                            <div ref={messagesEndRef} />
-                        </div>
+            {showSettings && (
+                <SettingsModal
+                    apiKeyInput={apiKeyInput}
+                    onApiKeyChange={setApiKeyInput}
+                    onSave={handleSaveSettings}
+                    onCancel={() => {
+                        setApiKeyInput(getApiKey() || "");
+                        setShowSettings(false);
+                    }}
+                    onOpenModelManager={() => setShowModelManager(true)}
+                />
+            )}
 
-                        <div className="input-area">
-                            <form onSubmit={handleSubmit} className="input-form">
-                                <input
-                                    className="chat-input"
-                                    value={input}
-                                    onChange={(e) => setInput(e.target.value)}
-                                    placeholder={`Message ${modelDisplayName}...`}
-                                    disabled={isStreaming}
-                                />
-                                <button type="submit" className="send-btn" disabled={!input.trim() || isStreaming}>
-                                    {isStreaming ? <Loader2 size={20} className="animate-spin" /> : <Send size={20} />}
-                                </button>
-                            </form>
-                        </div>
-                    </>
-                ) : (
-                    <div className="empty-state">
-                        <div className="empty-state-icon">
-                            <Sparkles size={36} />
-                        </div>
-                        <h2>Welcome to IDRE Chat</h2>
-                        <p>
-                            Start a new conversation to chat with AI models.
-                            Your conversations are stored locally for privacy.
-                        </p>
-                        <div className="empty-state-hint">
-                            Click <code>New Chat</code> in the sidebar to begin
-                        </div>
-                    </div>
-                )}
-            </main>
+            {showModelManager && (
+                <ModelManagerModal
+                    availableProviders={Object.keys(availableProviders)}
+                    onClose={() => setShowModelManager(false)}
+                    onModelsChanged={handleModelsChanged}
+                />
+            )}
         </div>
     );
 }
