@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import { fetchAllModels } from "../api";
-import { getSetting, setSetting } from "../db";
+import { getSetting, setSetting, getModelSettings, saveModelSettings } from "../db";
 import { ModelInfo } from "../types";
 
 // Provider-specific default max tokens
@@ -34,6 +34,46 @@ export function useModelConfig() {
 
     // Track if providers have been loaded
     const providersLoadedRef = useRef(false);
+
+    // Helper to save current model settings
+    const saveCurrentModelSettings = useCallback(async () => {
+        if (!selectedProvider || !selectedModel) return;
+
+        try {
+            await saveModelSettings(selectedProvider, selectedModel, {
+                thinking_enabled: thinkingEnabled,
+                max_tokens: maxTokens,
+                thinking_budget_tokens: thinkingBudgetTokens,
+            });
+        } catch (err) {
+            console.error("Failed to save model settings:", err);
+        }
+    }, [selectedProvider, selectedModel, thinkingEnabled, maxTokens, thinkingBudgetTokens]);
+
+    // Helper to load model settings for a specific provider/model
+    const loadModelSettingsForModel = useCallback(async (provider: string, modelId: string) => {
+        try {
+            const settings = await getModelSettings(provider, modelId);
+            if (settings) {
+                setThinkingEnabled(settings.thinking_enabled);
+                setMaxTokens(settings.max_tokens);
+                setThinkingBudgetTokens(settings.thinking_budget_tokens);
+            } else {
+                // Use provider-specific defaults if no settings exist
+                const providerDefaultMaxTokens = PROVIDER_DEFAULT_MAX_TOKENS[provider] || 4096;
+                setThinkingEnabled(false);
+                setMaxTokens(providerDefaultMaxTokens);
+                setThinkingBudgetTokens(null);
+            }
+        } catch (err) {
+            console.error("Failed to load model settings:", err);
+            // Use defaults on error
+            const providerDefaultMaxTokens = PROVIDER_DEFAULT_MAX_TOKENS[provider] || 4096;
+            setThinkingEnabled(false);
+            setMaxTokens(providerDefaultMaxTokens);
+            setThinkingBudgetTokens(null);
+        }
+    }, []);
 
     // Load providers and saved settings on mount
     useEffect(() => {
@@ -69,11 +109,13 @@ export function useModelConfig() {
                 setSelectedProvider(providerToUse);
                 if (modelToUse) {
                     setSelectedModel(modelToUse);
+                    // Load saved settings for this model
+                    await loadModelSettingsForModel(providerToUse, modelToUse);
+                } else {
+                    // Set provider-specific default max tokens if no model
+                    const providerDefaultMaxTokens = PROVIDER_DEFAULT_MAX_TOKENS[providerToUse] || 4096;
+                    setMaxTokens(providerDefaultMaxTokens);
                 }
-
-                // Set provider-specific default max tokens
-                const providerDefaultMaxTokens = PROVIDER_DEFAULT_MAX_TOKENS[providerToUse] || 4096;
-                setMaxTokens(providerDefaultMaxTokens);
             } catch (err) {
                 console.error("Failed to initialize model config:", err);
                 if ((err as Error).message?.includes("API key")) {
@@ -107,11 +149,6 @@ export function useModelConfig() {
 
     const isAnthropic = selectedProvider === "anthropic";
 
-    // Get default max tokens for current provider
-    const getDefaultMaxTokens = useCallback((provider: string) => {
-        return PROVIDER_DEFAULT_MAX_TOKENS[provider] || 4096;
-    }, []);
-
     const currentModels = useMemo(
         () => availableProviders[selectedProvider] || [],
         [availableProviders, selectedProvider]
@@ -124,6 +161,9 @@ export function useModelConfig() {
 
     const handleProviderChange = useCallback(
         async (provider: string, updateCallback?: (updates: any) => Promise<void>) => {
+            // Save current model settings before switching
+            await saveCurrentModelSettings();
+
             setSelectedProvider(provider);
 
             // Load saved model for this provider
@@ -141,56 +181,60 @@ export function useModelConfig() {
 
             if (modelToUse) {
                 setSelectedModel(modelToUse);
-            }
-
-            // Set provider-specific default max tokens
-            const providerDefaultMaxTokens = getDefaultMaxTokens(provider);
-            setMaxTokens(providerDefaultMaxTokens);
-
-            if (provider !== "anthropic") {
-                setThinkingEnabled(false);
-                setThinkingBudgetTokens(null);
+                // Load saved settings for the new model
+                await loadModelSettingsForModel(provider, modelToUse);
             }
 
             if (updateCallback) {
                 await updateCallback({
                     provider,
                     model_id: modelToUse || "",
-                    thinking_enabled: provider === "anthropic" ? thinkingEnabled : false,
-                    max_tokens: providerDefaultMaxTokens,
-                    thinking_budget_tokens: null,
                 });
             }
         },
-        [availableProviders, thinkingEnabled, getDefaultMaxTokens]
+        [availableProviders, saveCurrentModelSettings, loadModelSettingsForModel]
     );
 
     const handleModelChange = useCallback(
         async (modelId: string, updateCallback?: (updates: any) => Promise<void>) => {
+            // Save current model settings before switching
+            await saveCurrentModelSettings();
+
             setSelectedModel(modelId);
+            // Load saved settings for the new model
+            await loadModelSettingsForModel(selectedProvider, modelId);
+
             if (updateCallback) {
                 await updateCallback({ model_id: modelId });
             }
         },
-        []
+        [selectedProvider, saveCurrentModelSettings, loadModelSettingsForModel]
     );
 
     const handleThinkingToggle = useCallback(
         async (enabled: boolean, updateCallback?: (updates: any) => Promise<void>) => {
             setThinkingEnabled(enabled);
+            let newBudget = thinkingBudgetTokens;
             if (enabled && !thinkingBudgetTokens) {
-                const defaultBudget = Math.floor(maxTokens / 2);
-                setThinkingBudgetTokens(defaultBudget);
+                newBudget = Math.floor(maxTokens / 2);
+                setThinkingBudgetTokens(newBudget);
             }
+
+            // Save settings after state update
+            await saveModelSettings(selectedProvider, selectedModel, {
+                thinking_enabled: enabled,
+                max_tokens: maxTokens,
+                thinking_budget_tokens: enabled ? newBudget || Math.floor(maxTokens / 2) : null,
+            });
 
             if (updateCallback) {
                 await updateCallback({
                     thinking_enabled: enabled,
-                    thinking_budget_tokens: enabled ? thinkingBudgetTokens || Math.floor(maxTokens / 2) : null,
+                    thinking_budget_tokens: enabled ? newBudget || Math.floor(maxTokens / 2) : null,
                 });
             }
         },
-        [maxTokens, thinkingBudgetTokens]
+        [selectedProvider, selectedModel, maxTokens, thinkingBudgetTokens]
     );
 
     const handleMaxTokensChange = useCallback(
@@ -202,6 +246,13 @@ export function useModelConfig() {
                 setThinkingBudgetTokens(newBudget);
             }
 
+            // Save settings after state update
+            await saveModelSettings(selectedProvider, selectedModel, {
+                thinking_enabled: thinkingEnabled,
+                max_tokens: tokens,
+                thinking_budget_tokens: newBudget,
+            });
+
             if (updateCallback) {
                 await updateCallback({
                     max_tokens: tokens,
@@ -209,17 +260,25 @@ export function useModelConfig() {
                 });
             }
         },
-        [thinkingBudgetTokens]
+        [selectedProvider, selectedModel, thinkingEnabled, thinkingBudgetTokens]
     );
 
     const handleBudgetChange = useCallback(
         async (budget: number | null, updateCallback?: (updates: any) => Promise<void>) => {
             setThinkingBudgetTokens(budget);
+
+            // Save settings after state update
+            await saveModelSettings(selectedProvider, selectedModel, {
+                thinking_enabled: thinkingEnabled,
+                max_tokens: maxTokens,
+                thinking_budget_tokens: budget,
+            });
+
             if (updateCallback) {
                 await updateCallback({ thinking_budget_tokens: budget });
             }
         },
-        []
+        [selectedProvider, selectedModel, thinkingEnabled, maxTokens]
     );
 
     const refreshModels = useCallback(async () => {

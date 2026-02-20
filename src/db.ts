@@ -72,6 +72,19 @@ export async function initDB() {
         )
     `);
 
+    // Create Model Settings Table - stores per-model configuration
+    await db.execute(`
+        CREATE TABLE IF NOT EXISTS model_settings (
+                                                      provider TEXT,
+                                                      model_id TEXT,
+                                                      thinking_enabled INTEGER DEFAULT 0,
+                                                      max_tokens INTEGER DEFAULT 4096,
+                                                      thinking_budget_tokens INTEGER,
+                                                      updated_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+                                                      PRIMARY KEY (provider, model_id)
+        )
+    `);
+
     // Create index on conversation_id for faster message queries
     await db.execute(`
         CREATE INDEX IF NOT EXISTS idx_messages_conversation_id ON messages(conversation_id)
@@ -304,5 +317,59 @@ export async function setSetting(key: string, value: string): Promise<void> {
              value = excluded.value, 
              updated_at = excluded.updated_at`,
         [key, value]
+    );
+}
+
+// --- Model Settings API ---
+
+export interface ModelSettings {
+    thinking_enabled: boolean;
+    max_tokens: number;
+    thinking_budget_tokens: number | null;
+}
+
+export async function getModelSettings(provider: string, model_id: string): Promise<ModelSettings | null> {
+    const db = await Database.load(DB_NAME);
+    const result = await db.select<{
+        thinking_enabled: number;
+        max_tokens: number;
+        thinking_budget_tokens: number | null;
+    }[]>(
+        "SELECT thinking_enabled, max_tokens, thinking_budget_tokens FROM model_settings WHERE provider = $1 AND model_id = $2",
+        [provider, model_id]
+    );
+
+    if (result.length === 0) {
+        return null;
+    }
+
+    return {
+        thinking_enabled: result[0].thinking_enabled === 1,
+        max_tokens: result[0].max_tokens,
+        thinking_budget_tokens: result[0].thinking_budget_tokens
+    };
+}
+
+export async function saveModelSettings(
+    provider: string,
+    model_id: string,
+    settings: ModelSettings
+): Promise<void> {
+    const db = await Database.load(DB_NAME);
+    await db.execute(
+        `INSERT INTO model_settings (provider, model_id, thinking_enabled, max_tokens, thinking_budget_tokens, updated_at)
+         VALUES ($1, $2, $3, $4, $5, CURRENT_TIMESTAMP)
+         ON CONFLICT(provider, model_id) DO UPDATE SET
+             thinking_enabled = excluded.thinking_enabled,
+             max_tokens = excluded.max_tokens,
+             thinking_budget_tokens = excluded.thinking_budget_tokens,
+             updated_at = excluded.updated_at`,
+        [
+            provider,
+            model_id,
+            settings.thinking_enabled ? 1 : 0,
+            settings.max_tokens,
+            settings.thinking_budget_tokens
+        ]
     );
 }
